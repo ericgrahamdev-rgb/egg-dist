@@ -114,12 +114,66 @@ def fill_holes(binary: np.ndarray) -> np.ndarray:
     return cv2.bitwise_or(binary, holes)
 
 
+def _clear_border(mask: np.ndarray) -> np.ndarray:
+    """Remove connected components touching the image border (imclearborder)."""
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    h, w = mask.shape
+    out = np.zeros_like(mask)
+    for i in range(1, n):
+        x, y, bw, bh, _ = stats[i]
+        if x > 0 and y > 0 and x + bw < w and y + bh < h:
+            out[labels == i] = 255
+    return out
+
+
+def to_binary_egg_rig(image: np.ndarray, max_saturation: int = 70) -> np.ndarray:
+    """
+    Segment a light-coloured egg photographed on a dark background with a
+    coloured holder, as in the Zhang & Jacobs (2025) smartphone apparatus.
+
+    Mirrors their MATLAB steps (threshold → imclearborder → bwareafilt(1) →
+    imfill) but makes the threshold adaptive (Otsu, never below 110) and
+    excludes saturated pixels so the blue egg stand and beige tubes are not
+    merged with the egg. Ink marks written on the shell are filled as holes.
+    """
+    if image.ndim == 2:
+        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    sat = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[:, :, 1]
+    blur = cv2.GaussianBlur(gray, (5, 5), 0)
+
+    otsu, _ = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    thresh = max(110.0, float(otsu))
+    sat_blur = cv2.GaussianBlur(sat, (5, 5), 0)
+    mask = ((blur > thresh) & (sat_blur < max_saturation)).astype(np.uint8) * 255
+
+    # Cut thin bridges (glare on the stand, tube rims) before picking the egg.
+    k = max(3, int(round(min(gray.shape) * 0.004)) | 1)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+    mask = _clear_border(mask)
+    if cv2.countNonZero(mask) == 0:
+        raise ValueError("rig segmentation found no egg away from the border")
+    mask = largest_blob(mask)
+    # Fill ink marks / specular holes, then smooth the rim.
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    filled = np.zeros_like(mask)
+    cv2.drawContours(filled, contours, -1, 255, thickness=cv2.FILLED)
+    filled = cv2.morphologyEx(filled, cv2.MORPH_CLOSE, kernel)
+    return filled
+
+
 def to_binary_egg(
     image: np.ndarray,
     method: str = "otsu",
     invert: bool | None = None,
 ) -> np.ndarray:
-    """Full preprocessing pipeline: image → clean binary egg silhouette."""
+    """Full preprocessing pipeline: image → clean binary egg silhouette.
+
+    method: "otsu" | "adaptive" | "rig" (light egg, dark background, holder).
+    """
+    if method == "rig":
+        return to_binary_egg_rig(image)
     gray = to_grayscale(image)
     enhanced = enhance_contrast(gray)
 

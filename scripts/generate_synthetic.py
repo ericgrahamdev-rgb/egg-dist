@@ -82,10 +82,40 @@ def draw_egg(
     return img
 
 
+def _sample_params(sex: str, profile: str, rng: np.random.Generator):
+    """Return (length, shape_index, pointiness, rotation) for one egg.
+
+    easy      - non-overlapping classes (pipeline smoke test only).
+    realistic - heavily overlapping Gaussian classes, roughly the size of
+                effect reported for laying-hen eggs; fixed camera rig
+                (eggs lying on their side, small rotation). Still synthetic:
+                it does NOT tell you how well a model works on real eggs.
+    """
+    if profile == "realistic":
+        female = sex == "female"
+        length = float(rng.normal(292.0 if female else 298.0, 12.0))
+        si = float(rng.normal(75.5 if female else 73.5, 2.5))
+        pointiness = float(np.clip(rng.normal(0.15 if female else 0.19, 0.04), 0.02, 0.35))
+        rotation = float(rng.uniform(-10, 10))
+        return length, si, pointiness, rotation
+
+    # Length around 250–310 px; SI target differs by sex.
+    length = float(rng.uniform(250, 310))
+    if sex == "female":
+        si = float(rng.uniform(76.0, 84.0))         # SI ≈ 76–84
+        pointiness = float(rng.uniform(0.10, 0.18))
+    else:
+        si = float(rng.uniform(64.0, 72.0))         # SI ≈ 64–72
+        pointiness = float(rng.uniform(0.18, 0.28))
+    rotation = float(rng.uniform(-25, 25))
+    return length, si, pointiness, rotation
+
+
 def generate_dataset(
     out_dir: Path,
     n_per_class: int = 20,
     seed: int = 42,
+    profile: str = "easy",
 ) -> Path:
     """
     Create male/female synthetic eggs and a labels.csv.
@@ -101,19 +131,8 @@ def generate_dataset(
 
     for sex, n in (("female", n_per_class), ("male", n_per_class)):
         for i in range(n):
-            # Length around 260–300 px; SI target differs by sex.
-            length = float(rng.uniform(250, 310))
-            if sex == "female":
-                # SI ≈ 76–84
-                si = float(rng.uniform(76.0, 84.0))
-                pointiness = float(rng.uniform(0.10, 0.18))
-            else:
-                # SI ≈ 64–72
-                si = float(rng.uniform(64.0, 72.0))
-                pointiness = float(rng.uniform(0.18, 0.28))
-
+            length, si, pointiness, rotation = _sample_params(sex, profile, rng)
             width = length * (si / 100.0)
-            rotation = float(rng.uniform(-25, 25))
             # Small center jitter.
             cx = 200 + float(rng.uniform(-15, 15))
             cy = 200 + float(rng.uniform(-15, 15))
@@ -169,9 +188,17 @@ def main() -> int:
     )
     parser.add_argument("--n", type=int, default=20, help="images per class")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--profile",
+        choices=["easy", "realistic"],
+        default="easy",
+        help="easy = separable classes; realistic = overlapping classes",
+    )
     args = parser.parse_args()
 
-    labels = generate_dataset(args.out, n_per_class=args.n, seed=args.seed)
+    labels = generate_dataset(
+        args.out, n_per_class=args.n, seed=args.seed, profile=args.profile
+    )
     print(f"wrote {args.n * 2} images to {args.out}")
     print(f"labels: {labels}")
     return 0

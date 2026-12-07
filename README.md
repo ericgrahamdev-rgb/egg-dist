@@ -1,10 +1,10 @@
 # Egg Sex Classification
 
-Non-invasive estimation of chick sex from egg photographs using **classical image processing** and morphological analysis. No deep learning is required for the default workflow.
+Non-invasive estimation of chick sex from egg photographs using **image processing, morphological analysis and machine learning**. Following Zhang & Jacobs (2025), the trainable engine defaults to a **Wide Neural Network**, and a `compare` command benchmarks 16 neural-network and classical models across 4 literature-based feature sets, then keeps the best one.
 
 Published morphology studies report a statistical relationship between egg shape and hatch sex. This project turns that idea into a practical pipeline: extract a binary egg silhouette, measure geometric features (especially **Shape Index**), and classify the egg as male or female.
 
-> **Important:** Results are probabilistic and breed-dependent. Typical published accuracies for shape-based methods are roughly **70–80%**. This tool is intended for research, prototyping, and farm decision support—not as a guaranteed sexing method.
+> **Important:** Results are probabilistic and breed-dependent. Published accuracies for shape-based methods on chicken eggs are roughly **70–89%** (Zhang & Jacobs 2025: Wide NN, 81.5% mean, 88.9% best trial; Kayadan & Uzun 2023: 80.9%), and some studies find no effect at all. No model can promise a given accuracy before it has been validated on your own labelled eggs. This tool is intended for research, prototyping, and farm decision support—not as a guaranteed sexing method.
 
 ---
 
@@ -43,9 +43,9 @@ SI = (short_axis / long_axis) × 100
 | Mode | Description | When to use |
 |------|-------------|-------------|
 | `shape_index` (default) | Threshold rule on SI (default cut-off: **74**) | No labeled data available |
-| `ml` | Random Forest on multiple morphological features | You have labeled hatch outcomes |
+| `ml` | Trained model (Wide Neural Network by default, or the winner of `compare`) on morphological features | You have labeled hatch outcomes |
 
-Additional features extracted from the silhouette include eccentricity, extent, solidity, circularity, aspect ratio, ovality, and compactness.
+Features extracted from the silhouette (21 in total) include the five used by Zhang & Jacobs (2025): length, width, area, eccentricity and extent. They also cover shape-index descriptors (SI, ovality, aspect ratio), contour descriptors (solidity, circularity, compactness), egg-asymmetry descriptors (position of maximum breadth, blunt/pointed end ratio, tip angles) and solid-of-revolution estimates (volume, surface area, sphericity). See [9.4](#94-stage-2--feature-extraction-binary--numbers).
 
 ---
 
@@ -61,11 +61,14 @@ egg/
 │   ├── samples/                 # Place your own egg photos here
 │   └── synthetic/               # Generated demo images (optional)
 ├── scripts/
-│   └── generate_synthetic.py    # Creates synthetic male/female eggs
+│   └── generate_synthetic.py    # Synthetic eggs (easy / realistic profiles)
 ├── src/
 │   ├── preprocess.py            # Grayscale → binary silhouette
-│   ├── features.py              # Morphological feature extraction
-│   ├── classify.py              # Shape-index and Random Forest classifiers
+│   ├── features.py              # 21 morphological features + feature sets
+│   ├── models.py                # Neural-network / classical model zoo + comparison
+│   ├── classify.py              # Shape-index rule and trainable classifier
+│   ├── dataset.py               # Labelled images / feature CSV → X, y
+│   ├── report.py                # Leaderboard CSV/JSON + figures
 │   └── pipeline.py              # End-to-end orchestration
 └── output/                      # Predictions, models, debug overlays
 ```
@@ -166,17 +169,17 @@ python main.py batch data/synthetic \
   --debug-dir output/debug
 ```
 
-### Step 4 — Train and use the Random Forest model
+### Step 4 — Compare models and use the best one
 
 ```bash
-python main.py train data/synthetic/labels.csv \
-  --data-root data/synthetic \
-  --model-out output/egg_sex_rf.joblib
+python main.py compare data/synthetic/labels.csv \
+  --out-dir output/compare --model-out output/egg_sex_best.joblib
 
 python main.py predict data/synthetic/male_000.png \
-  --method ml \
-  --model output/egg_sex_rf.joblib
+  --method ml --model output/egg_sex_best.joblib
 ```
+
+> The default synthetic set is separable by construction, so every model scores 100% on it. For a harder smoke test, generate overlapping classes with `python scripts/generate_synthetic.py --profile realistic --n 60 --out output/synthetic_realistic`. Neither set says anything about accuracy on real eggs.
 
 ---
 
@@ -237,19 +240,15 @@ python main.py batch data/samples --threshold 76 --out output/predictions.csv
 
 ---
 
-## 7. Training a Machine Learning Model
+## 7. Training and Comparing Models
 
-Use this path when you know the true hatch sex for a set of eggs.
+Use this path when you know the true hatch sex for a set of eggs. Zhang & Jacobs (2025) used 121 eggs; aim for **at least 50 eggs per sex**.
 
 ### Step 1 — Create a labels file
-
-Copy the example and edit it:
 
 ```bash
 cp data/labels.csv.example data/samples/labels.csv
 ```
-
-Format:
 
 ```csv
 path,sex
@@ -258,34 +257,140 @@ egg002.jpg,male
 egg003.jpg,female
 ```
 
-- `path` — filename or relative path to the image  
-- `sex` — exactly `male` or `female`
+- `path` — filename or relative path to the image (relative to the CSV's folder, or `--data-root`)
+- `sex` — `male` / `female` (or `m` / `f`)
 
-### Step 2 — Train the model
+Already have measurements, such as calliper length and width? Pass `--features-csv file.csv` instead. It needs a `sex` column plus any feature names as columns; only feature sets whose columns are all present are evaluated.
+
+### Step 2 — Compare all models and select the best (recommended)
+
+```bash
+python main.py compare data/samples/labels.csv \
+  --px-per-mm 10.5 \
+  --out-dir output/compare \
+  --model-out output/egg_sex_best.joblib
+```
+
+**Candidates:** 16 models × 4 feature sets, plus a soft-voting ensemble of the top 3 (65 in total).
+
+| Family | Models |
+|--------|--------|
+| Neural networks (MATLAB Classification Learner presets) | Wide NN (100), Medium NN (25), Narrow NN (10), Bilayered NN (10-10), Trilayered NN (10-10-10) |
+| Improved wide networks | Wide NN with tuned L2 and width (inner CV), bagged Wide NN ×15, Wide & Deep NN |
+| Classical (Zhang & Jacobs 2025 baselines) | Medium KNN, Cubic SVM, Boosted Trees |
+| Classical (others) | Class-balanced boosted trees (RUSBoost stand-in, Kayadan & Uzun 2023), tuned Gaussian SVM, Gradient Boosting, Random Forest, Logistic Regression |
+
+| Feature set | Features |
+|-------------|----------|
+| `zhang2025` | the paper's Table 1 definitions: max Feret length, min Feret width, area, eccentricity, bounding-box extent |
+| `kayadan2023` | length, width, shape_index, eccentricity, ovality |
+| `shape` | scale-free shape only (SI, eccentricity, extent, solidity, circularity, ovality, asymmetry, tip angles, sphericity) |
+| `profile` | outline signature: breadth at 10 stations along the long axis (÷ max breadth) + SI, asymmetry |
+| `full` | size + shape (15 features) |
+
+**Protocol** — built to avoid reporting a lucky split:
+
+1. A stratified **15% hold-out** set is put aside (as in Zhang & Jacobs).
+2. Every candidate is scored with **repeated stratified 7-fold CV** (7 folds as in the paper, ×5 repeats). All candidates see identical splits.
+3. The candidate with the highest **mean** CV accuracy wins (tie-breaks: ROC AUC, then lower SD).
+4. The winner is scored once on the untouched hold-out set, then refit on all eggs and saved.
+
+**Outputs** in `--out-dir`:
+
+- `leaderboard.csv`, `comparison.json`: accuracy, balanced accuracy, F1, ROC AUC, and fold min/max for every candidate.
+- `leaderboard.png`: bar chart of the comparison.
+- `holdout_best.png`: confusion matrix and ROC curve of the winner.
+- `features.csv`: the extracted features.
+
+The console says whether the `--target` (default 85%) was met on mean CV accuracy.
+
+Useful options:
+
+- `--neural-only`: compare only the neural networks.
+- `--models wide_nn wide_nn_bagged`: compare only the named models.
+- `--feature-sets zhang2025 full`: compare only the named feature sets.
+- `--repeats 10`: tighter accuracy estimates.
+
+A full run on ~120 eggs takes about 10 minutes on a multi-core CPU.
+
+> **Reading the numbers.** Zhang & Jacobs' 88.9% is their best of three 18-egg test splits; their mean was 81.5%. With ~100 eggs a single 18-egg split can swing by ±10 points, which is why this tool selects on the mean of many CV folds. If the mean falls short of 85%, the most effective levers are more labelled eggs, a fixed camera rig with `--px-per-mm` (size features carried the most signal in that study), and a single strain and flock age per model.
+
+### Step 3 — Or train one specific model
 
 ```bash
 python main.py train data/samples/labels.csv \
-  --data-root data/samples \
-  --model-out output/egg_sex_rf.joblib
+  --model wide_nn --feature-set zhang2025 \
+  --model-out output/egg_sex_wnn.joblib
 ```
 
-Training prints cross-validation accuracy when enough samples are available. A practical minimum is **at least several dozen labeled eggs per class**; more data improves reliability.
-
-### Step 3 — Predict with the trained model
+### Step 4 — Predict with the trained model
 
 ```bash
 python main.py predict data/samples/egg_new.jpg \
-  --method ml \
-  --model output/egg_sex_rf.joblib \
-  --debug output/debug_new.png
+  --method ml --model output/egg_sex_best.joblib --debug output/debug_new.png
+
+python main.py batch data/samples \
+  --method ml --model output/egg_sex_best.joblib --out output/ml_predictions.csv
 ```
 
+The model remembers the `--px-per-mm` it was trained with and uses it at prediction time.
+
+---
+
+## 7b. Zhang & Jacobs (2025) dataset — `inovoEgg/`
+
+The `inovoEgg/` folder is the authors' public repository (github.com/danjzg/inovoEgg). It contains:
+
+- 141 smartphone photos (`egg <n>.jpg|JPG`, 3264×2448).
+- `eggSexData.csv`: necropsy sex for 121 eggs (58 F, 63 M). The other 20 photos are infertile or failed eggs.
+- `inovoegg.m`: the authors' MATLAB segmentation script (grey > 130, `imclearborder`, largest blob, `imfill`, `regionprops`).
+
+### Reproduce
+
 ```bash
-python main.py batch data/samples \
-  --method ml \
-  --model output/egg_sex_rf.joblib \
-  --out output/ml_predictions.csv
+python scripts/prepare_inovoegg.py --src inovoEgg --out output/inovoegg/labels.csv
+
+python main.py compare output/inovoegg/labels.csv --data-root inovoEgg --binarize rig   --paper-trials 300 --permutations 200   --out-dir output/inovoegg/compare --model-out output/inovoegg/egg_sex_best.joblib
 ```
+
+`--binarize rig` segments the white egg against the dark background and drops the blue stand and the beige tubes. It mirrors the MATLAB steps with an adaptive threshold. All 141 eggs segment cleanly, and the ink numbers on the shells are filled in. Feature extraction takes about 20 s; the full comparison about 15 min. Re-runs can pass `--features-csv output/inovoegg/compare/features.csv` to skip the images.
+
+### Results (this code, December 2026)
+
+How much each feature separates the sexes on its own, as ROC AUC (0.5 = chance, 1.0 = perfect):
+
+| Feature | AUC | Female mean | Male mean |
+|---------|-----|-------------|-----------|
+| length (max Feret, px) | 0.58 | 979 | 988 |
+| width (min Feret, px) | 0.57 | 753 | 759 |
+| area (px) | 0.58 | 573,300 | 582,800 |
+| shape index | 0.53 | 77.1 | 76.9 |
+| eccentricity | 0.52 | 0.637 | 0.638 |
+| extent | 0.50 | — | — |
+| outline profile (10 stations) | 0.51–0.54 | — | — |
+
+Males are about 1% larger on average, which agrees with the paper's χ² ranking (width, then length). The spread within each sex is about 3%, so the classes overlap heavily.
+
+Model comparison (16 models × 5 feature sets + ensemble; 7-fold × 5 repeated CV on 102 eggs; 19-egg hold-out):
+
+| | Accuracy |
+|--|---------|
+| Always predict "male" (majority class) | 52.1% |
+| Best: soft-voting ensemble (medium NN + wide NN on `kayadan2023`, cubic SVM on `profile`) | **59.8% ± 15.0%** CV, 57.9% hold-out |
+| Best single model: medium NN (25) on `kayadan2023` | 59.7% ± 12.7% CV |
+| Wide NN preset on `kayadan2023` | 57.8% ± 14.7% CV |
+| Label-shuffle test of the winner | shuffled 50.2%, **p = 0.10** |
+
+The paper's four models on the paper's five features, each scored on 300 random 85/15 splits (19 test eggs):
+
+| Model | Mean | 5–95% of splits | Best split |
+|-------|------|-----------------|------------|
+| Wide NN | 52.7% | 36.8–68.4% | 84.2% |
+| Boosted trees | 54.2% | 36.8–68.4% | 78.9% |
+| Cubic SVM | 50.4% | 36.8–57.9% | 78.9% |
+| Medium KNN | 49.5% | 31.6–68.4% | 84.2% |
+
+**Interpretation.** On this dataset, morphology carries only a weak sex signal. About 60% accuracy is the best this code reaches, and it is not significant at p < 0.05. A single 19-egg test split varies by roughly ±15 points, so a best-of-3 result can look much better than the true accuracy. The paper's 81.5% mean and 88.9% best trial could not be reproduced with the paper's own data and features, and 85% is not reachable here. Reaching it would need a much stronger signal: for example many more eggs, eggs from one hen age and laying period, or non-morphological measurements.
 
 ---
 
@@ -302,7 +407,7 @@ python main.py predict <image> [options]
 | `--method` | `shape_index` | `shape_index` or `ml` |
 | `--model` | — | Path to `.joblib` model (required for `ml`) |
 | `--threshold` | `74.0` | SI cut-off for rule-based mode |
-| `--binarize` | `otsu` | `otsu` or `adaptive` |
+| `--binarize` | `otsu` | `otsu`, `adaptive`, or `rig` (light egg on dark background with a coloured holder, as in the inovoEgg photos) |
 | `--invert` / `--no-invert` | auto | Force binary polarity |
 | `--debug` | — | Write side-by-side debug PNG |
 
@@ -326,16 +431,34 @@ python main.py features data/samples/egg001.jpg
 
 Useful for exploring Shape Index distributions before choosing a threshold.
 
-### `train` — fit Random Forest from labels
+### `compare` — benchmark all models, save the best
 
 ```bash
-python main.py train <labels.csv> --data-root <image_root> --model-out <model.joblib>
+python main.py compare <labels.csv> [--features-csv F] [--models ...] [--neural-only]
+    [--feature-sets ...] [--folds 7] [--repeats 5] [--test-size 0.15]
+    [--ensemble-top 3] [--target 0.85] [--px-per-mm S]
+    [--paper-trials 300] [--permutations 200]
+    [--out-dir output/compare] [--model-out output/egg_sex_best.joblib]
 ```
+
+### `train` — fit one model
+
+```bash
+python main.py train <labels.csv> [--model wide_nn] [--feature-set zhang2025]
+    [--data-root DIR] [--features-csv F] [--px-per-mm S] [--model-out model.joblib]
+```
+
+Models: `wide_nn`, `medium_nn`, `narrow_nn`, `bilayered_nn`, `trilayered_nn`, `wide_nn_tuned`, `wide_nn_bagged`, `wide_deep_nn`, `medium_knn`, `cubic_svm`, `gaussian_svm`, `boosted_trees`, `balanced_boost`, `gradient_boosting`, `random_forest`, `logistic`.
+
+`--paper-trials N` repeats the paper's random 85/15 split N times for the winner and plots the spread. `--permutations N` runs a label-shuffle test: a p-value above 0.05 means the winner is not reliably better than chance.
+
+All commands accept `--px-per-mm` (convert size features to mm), `--binarize` and `--invert`.
 
 ### Synthetic data generator
 
 ```bash
 python scripts/generate_synthetic.py --n 20 --out data/synthetic --seed 42
+python scripts/generate_synthetic.py --n 60 --profile realistic --out output/synthetic_realistic
 ```
 
 ---
@@ -391,7 +514,7 @@ Correlation reported in literature is strong but not perfect (often cited around
           ▼
  ┌──────────────────┐
  │ 3. Classify      │  src/classify.py
- │  → male/female   │  Shape Index rule  OR  Random Forest
+ │  → male/female   │  Shape Index rule  OR  best ML model
  └────────┬─────────┘
           │
           ▼
@@ -429,31 +552,27 @@ If the first attempt yields a tiny blob (<1% of pixels), the engine retries with
 
 **Goal:** Turn the silhouette into measurable geometric descriptors.
 
-1. Find the **outer contour** (`cv2.findContours`, largest external contour).
-2. Fit an **ellipse** to that contour (`cv2.fitEllipse`). OpenCV returns two axis lengths; the engine assigns:
-   - `length` = longer axis (long diameter)
-   - `width`  = shorter axis (short diameter)
-3. Compute the primary sex cue:
+1. Find the **outer contour** (largest external contour) and fill it.
+2. Compute the **second-order moment ellipse**, as MATLAB `regionprops` does (Zhang & Jacobs used `regionprops`). Its principal axis is the egg's long axis.
+3. Rotate into that frame and measure the true **length** (extent along the long axis) and **width** (maximum breadth). Also record the **breadth profile** `w(x)` along the axis, with the blunt end placed first.
+4. Compute the features:
 
-```text
-shape_index = (width / length) × 100
-```
+| Feature | Formula / meaning | Set(s) |
+|---------|-------------------|--------|
+| **length**, **width**, **area**, **perimeter** | size (px, or mm with `--px-per-mm`) | zhang2025, kayadan2023, full |
+| **shape_index** | `(width / length) × 100` | kayadan2023, shape, full |
+| **eccentricity** | moment-ellipse `√(1 − (minor/major)²)` (regionprops definition) | all |
+| **extent** | `area / (length × width)` (regionprops extent, rotation-normalised) | zhang2025, shape, full |
+| **ovality**, **aspect_ratio** | `(L − W)/L`, `L/W` | kayadan2023, shape |
+| **solidity**, **circularity**, **compactness** | hull ratio, `4π·A/P²`, `P²/A` | shape, full |
+| **major_axis**, **minor_axis** | regionprops Major/MinorAxisLength | — |
+| **breadth_offset** | shift of max breadth from mid-length toward the blunt end, ÷ L | shape, full |
+| **end_ratio** | breadth at ¼ L from the pointed end ÷ breadth at ¼ L from the blunt end | shape, full |
+| **pointed_tip_angle**, **blunt_tip_angle** | taper angle of the outer 10% at each end | shape, full |
+| **volume**, **surface_area** | solid of revolution of `w(x)` | full |
+| **sphericity** | `π^⅓ (6V)^⅔ / S` | shape, full |
 
-4. Compute supporting shape descriptors:
-
-| Feature | Formula / meaning | Role in sexing |
-|---------|-------------------|----------------|
-| **shape_index** | `(width / length) × 100` | Primary cue: round vs elongated |
-| **aspect_ratio** | `length / width` | Inverse view of elongation |
-| **ovality** | `(length − width) / length` | How “stretched” the egg is |
-| **eccentricity** | `√(1 − (width/length)²)` | 0 ≈ circle, →1 more elongated |
-| **circularity** | `4π·area / perimeter²` | 1 ≈ perfect circle |
-| **extent** | `area / bounding_rect_area` | How fully the egg fills its box |
-| **solidity** | `area / convex_hull_area` | Smoothness vs indentations |
-| **compactness** | `perimeter² / area` | Outline complexity |
-| **area / perimeter** | Contour integrals | Scale / size context |
-
-Only shape-related features are used for classification by default (not raw pixel brightness). Absolute `area`/`length` can vary with camera distance, so the **ratio-based** features (SI, aspect ratio, eccentricity, ovality) are the most transferable.
+Size features (length, width, area, volume) carried the most signal in Zhang & Jacobs (2025), but they are only comparable when the camera distance is fixed. The `shape` set is scale-free and transfers across setups.
 
 ---
 
@@ -500,34 +619,34 @@ with `soft_margin = 3.0` by default.
 
 ---
 
-### 9.6 Stage 3B — Machine-learning sex decision (optional)
+### 9.6 Stage 3B — Machine-learning sex decision
 
-Implemented in `MorphMLClassifier`.
+Implemented in `MorphMLClassifier` (`src/classify.py`) on top of the model zoo in `src/models.py`.
 
-When labeled hatch outcomes are available (`path,sex` CSV), the engine:
+Every model is the pipeline `select feature set → StandardScaler → classifier`. The **Wide Neural Network** reproduces MATLAB's preset as used by Zhang & Jacobs (2025):
 
-1. Extracts the same morphological feature vector for each training egg.
-2. Standardizes features (`StandardScaler`).
-3. Trains a **Random Forest** (200 trees, max depth 6, balanced class weights).
-4. At inference, outputs the class with highest `predict_proba`.
+| Setting | Value |
+|---------|-------|
+| Hidden layers | 1 fully connected layer, **100 neurons** |
+| Activation | ReLU |
+| Solver | L-BFGS, iteration limit 1000 |
+| Regularisation | ≈ 0 (MATLAB Lambda = 0) |
+| Inputs | standardised |
 
-**Features used by default:**
+On ~100 eggs the unregularised preset tends to overfit. The comparison therefore also runs two variants:
 
-```text
-shape_index, eccentricity, extent, solidity,
-circularity, aspect_ratio, ovality, compactness
-```
+- `wide_nn_tuned`: picks the L2 strength (1e-3 … 10) and width (100 / 300) by inner CV.
+- `wide_nn_bagged`: averages 15 bootstrap-trained regularised Wide NNs.
 
-The forest can combine weak cues (for example SI + eccentricity + circularity) when a single threshold is insufficient for your flock. Confidence is the predicted class probability.
+Let `compare` choose between the variants. Confidence is the predicted class probability.
 
 **When to prefer which mode:**
 
 | Situation | Recommended mode |
 |-----------|------------------|
 | No hatch labels yet | `shape_index` |
-| Stable imaging + labeled eggs | `ml` |
+| Labeled eggs available | `compare`, then `--method ml` with the saved best model |
 | Quick screening / demo | `shape_index` |
-| Maximizing accuracy on your flock | `ml` after calibration |
 
 ---
 
@@ -571,8 +690,11 @@ That is the entire default sexing logic: **measure roundness via SI, compare to 
 | Module | Responsibility |
 |--------|----------------|
 | `src/preprocess.py` | Photograph → clean binary silhouette |
-| `src/features.py` | Silhouette → Shape Index and geometry |
+| `src/features.py` | Silhouette → 21 morphological features, named feature sets |
+| `src/models.py` | Neural-network and classical model zoo, comparison protocol |
 | `src/classify.py` | Geometry → male/female (+ confidence) |
+| `src/dataset.py` | Labelled images / feature CSV → training matrix |
+| `src/report.py` | Leaderboard and figures |
 | `src/pipeline.py` | Glue code, batching, debug collage |
 | `main.py` | CLI entry point |
 
@@ -595,15 +717,19 @@ That is the entire default sexing logic: **measure roundness via SI, compare to 
 - Accuracy varies by **breed, age of hen, nutrition, and imaging geometry**.
 - Poor segmentation (cluttered background, shadows, multiple eggs) will produce incorrect features.
 - Synthetic demo images are for pipeline testing only; they do not validate biological performance.
+- Reported accuracy is only as trustworthy as the labelled set behind it. With ~100 eggs, expect ±5–10 points of uncertainty, and re-validate when the strain, flock age or camera changes.
+- The direction of the effect is not settled: Kayadan & Uzun (2023) link rounder eggs to females, Zhang & Jacobs (2025) review studies reporting both directions, and a 2025 study of 1,008 broiler eggs found no effect of SI. The trained models learn the direction from your data; the SI-threshold rule assumes it.
 
 ---
 
 ## 12. References
 
-Morphology-based egg sex estimation is discussed in sources such as:
-
-- Kayadan, M. & Uzun, Y. (2023). *High accuracy gender determination using the egg shape index.* Scientific Reports.
-- Zhang, D. & Jacobs, L. (2025). *Morphology-Based In-Ovo Sexing of Chick Embryos Utilizing a Low-Cost Imaging Apparatus and Machine Learning.* Animals.
+- Dataset: https://github.com/danjzg/inovoEgg (local copy in `inovoEgg/`; see [7b](#7b-zhang--jacobs-2025-dataset--inovoegg)).
+- Zhang, D. & Jacobs, L. (2025). *Morphology-Based In-Ovo Sexing of Chick Embryos Utilizing a Low-Cost Imaging Apparatus and Machine Learning.* Animals 15(3):384. https://www.mdpi.com/2076-2615/15/3/384 — 121 Leghorn eggs; length, width, area, eccentricity and extent via `regionprops`; Medium KNN / Boosted trees / Cubic SVM / Wide NN with 7-fold CV and an 85/15 hold-out; Wide NN best (81.5% mean, 88.9% best trial).
+- Kayadan, M. & Uzun, Y. (2023). *High accuracy gender determination using the egg shape index.* Scientific Reports 13:504. https://pmc.ncbi.nlm.nih.gov/articles/PMC9832119 — RUSBoost on 8 shape features, 5-fold CV, 80.9% on 47 chicken eggs; r = 0.78 between SI and sex.
+- Studies on duck eggs cited by both papers report 86–87% accuracy with shape features (103 and 503 eggs).
+- Counter-evidence: a 2025 study of 1,008 broiler hatching eggs (Turk. J. Agric. Food Sci. Technol.) found no effect of SI on chick sex.
+- Cheng, H.-T. et al. (2016). *Wide & Deep Learning for Recommender Systems.* DLRS — architecture behind `wide_deep_nn`.
 
 ---
 

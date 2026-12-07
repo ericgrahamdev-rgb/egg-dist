@@ -23,6 +23,7 @@ def classify_egg(
     binarize_method: str = "otsu",
     invert: bool | None = None,
     save_debug: str | Path | None = None,
+    px_per_mm: float | None = None,
 ) -> tuple[Prediction, EggFeatures, np.ndarray]:
     """
     Classify one egg image.
@@ -30,11 +31,16 @@ def classify_egg(
     method:
       - "shape_index": rule-based SI threshold (default)
       - "ml": trained MorphMLClassifier (pass `model=`)
+
+    A trained model remembers the px_per_mm it was trained with; that value
+    wins over the argument so size features stay in the same units.
     """
     original, binary = preprocess_path(
         image_path, method=binarize_method, invert=invert
     )
-    features, contour = extract_features(binary)
+    if model is not None and getattr(model, "px_per_mm", None):
+        px_per_mm = model.px_per_mm
+    features, contour = extract_features(binary, px_per_mm=px_per_mm)
 
     if method == "ml":
         if model is None:
@@ -57,6 +63,7 @@ def classify_directory(
     binarize_method: str = "otsu",
     invert: bool | None = None,
     debug_dir: str | Path | None = None,
+    px_per_mm: float | None = None,
 ) -> list[dict]:
     """Classify every image in a folder. Returns list of result dicts."""
     directory = Path(directory)
@@ -79,6 +86,7 @@ def classify_directory(
                 binarize_method=binarize_method,
                 invert=invert,
                 save_debug=debug_path,
+                px_per_mm=px_per_mm,
             )
             results.append(
                 {
@@ -110,10 +118,11 @@ def features_from_image(
     image_path: str | Path,
     binarize_method: str = "otsu",
     invert: bool | None = None,
+    px_per_mm: float | None = None,
 ) -> EggFeatures:
     """Convenience: load → binary → features."""
     _, binary = preprocess_path(image_path, method=binarize_method, invert=invert)
-    features, _ = extract_features(binary)
+    features, _ = extract_features(binary, px_per_mm=px_per_mm)
     return features
 
 
